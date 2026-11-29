@@ -1,0 +1,9 @@
+{
+  "base_fee": 50000000000,
+  "target_gas": 50000,
+  "payments": [
+    {"sender": "alice", "nonce": 0, "gas": 21000, "fee_cap": 45000000000, "deadline": 1},
+    {"sender": "alice", "nonce": 1, "gas": 21000, "fee_cap": 60000000000, "deadline": 4},
+    {"sender": "bob",   "nonce": 5, "gas": 30000, "fee_cap": 100000000000, "deadline": 2}
+  ]
+}

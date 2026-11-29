@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>4 区块付款试排 · EIP-1559</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <div class="eyebrow"><span class="dot"></span> ETHERSCAN&nbsp;OFFLINE&nbsp;·&nbsp;4-BLOCK&nbsp;PLANNER</div>
+      <h1>付款入块试排</h1>
+      <p class="lede">
+        给定首块基础费、Gas 目标与至多 10 笔付款，试排接下来的 4 个区块。
+        每笔付款按发送方的连续 nonce 顺序入块，单块最多使用两倍目标 Gas，
+        且费率上限不低于该块基础费；基础费按 EIP-1559 由上一块用量推算。
+        目标是让尽可能多的付款在截止块前入块。
+      </p>
+    </header>
+
+    <main class="layout">
+      <section class="panel form-panel" aria-labelledby="input-title">
+        <div class="panel-head">
+          <h2 id="input-title"><span class="step">01</span> 输入</h2>
+          <span class="hint">均为整数 wei/Gas</span>
+        </div>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>首块基础费 <em>wei / Gas</em></span>
+            <input id="base-fee" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="例如 20000000000">
+          </label>
+          <label class="field">
+            <span>Gas 目标 <em>每块</em></span>
+            <input id="target-gas" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="例如 300000">
+          </label>
+        </div>
+
+        <div class="sample-bar">
+          <label class="sample-label" for="sample-select">试算样例</label>
+          <select id="sample-select">
+            {% for s in samples %}
+            <option value="{{ s.file }}">{{ s.label }}</option>
+            {% endfor %}
+          </select>
+          <button id="load-sample" type="button" class="ghost">载入</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="tx-table">
+            <thead>
+              <tr>
+                <th class="col-idx">#</th>
+                <th>发送方</th>
+                <th class="num">nonce</th>
+                <th class="num">Gas 用量</th>
+                <th class="num">费率上限<small>wei/Gas</small></th>
+                <th class="num">截止块</th>
+                <th class="col-del"></th>
+              </tr>
+            </thead>
+            <tbody id="tx-body"></tbody>
+          </table>
+        </div>
+
+        <div class="row-tools">
+          <button id="add-row" type="button" class="ghost">+ 添加付款</button>
+          <span class="counter" id="row-counter">0 / 10</span>
+        </div>
+
+        <div class="actions">
+          <button id="plan" type="button" class="primary">开始试排</button>
+          <button id="reset" type="button" class="ghost">清空</button>
+        </div>
+
+        <div id="error" class="error" role="alert" hidden></div>
+
+        <details class="rules">
+          <summary>规则说明</summary>
+          <ul>
+            <li>同一发送方从所填最小 nonce 起连续入块，块内也按该顺序；缺号会卡住其后的 nonce。</li>
+            <li>单块 Gas 上限 = 2 × 目标 Gas，允许空块。</li>
+            <li>只有费率上限 ≥ 本块基础费的交易才能入块；逾期交易仍可入块以接续 nonce，但不计按期。</li>
+            <li>下块基础费：用量高于目标时 <code>base + base·Δ/target/8</code>（至少 +1 wei），低于目标时同式相减，整数向下取整。</li>
+            <li>在以上规则下穷举 4 个区块，得到按期笔数的最优解；同分时优先排入更多付款，再按块内容字典序确定唯一结果。</li>
+          </ul>
+        </details>
+      </section>
+
+      <section class="panel result-panel" id="result" aria-live="polite" aria-labelledby="result-title">
+        <div class="panel-head">
+          <h2 id="result-title"><span class="step">02</span> 试排结果</h2>
+          <span class="hint" id="result-meta"></span>
+        </div>
+        <div class="empty-state" id="empty-state">
+          <div class="empty-mark">◇</div>
+          <p>载入样例或填写付款后点击「开始试排」。<br>结果会按区块列出基础费、入块顺序与未按期付款。</p>
+        </div>
+        <div id="result-body" hidden></div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>EIP-1559 · 整数 wei 运算 · 服务端穷举求解</span>
+      <span id="foot-status">离线页面，无外部资源</span>
+    </footer>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

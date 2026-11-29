@@ -1,0 +1,12 @@
+services:
+  planner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: eip1559-payment-planner:local
+    container_name: eip1559-payment-planner
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+    restart: unless-stopped
