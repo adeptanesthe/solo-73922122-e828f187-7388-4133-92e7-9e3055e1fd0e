@@ -17,6 +17,9 @@ const el = {
   sample: document.getElementById("sample-select"),
   loadSample: document.getElementById("load-sample"),
   footStatus: document.getElementById("foot-status"),
+  trackingBody: document.getElementById("tracking-body"),
+  trackingEmpty: document.getElementById("tracking-empty"),
+  trackingError: document.getElementById("tracking-error"),
 };
 
 /* ---------- formatting ---------- */
@@ -260,7 +263,12 @@ function renderResult(data) {
           <span class="tx-tag">${escapeHtml(t.label)}</span>
           <span class="tx-desc">${escapeHtml(t.sender)} <span class="muted">· nonce ${escapeHtml(String(t.nonce))}</span></span>
           <span class="tx-gas">${big(t.gas)} Gas · cap ${big(t.fee_cap)}</span>
-          ${status}
+          <span class="tx-actions">${status}
+            <button type="button" class="mini" data-act="track"
+              data-sender="${escapeHtml(t.sender)}" data-nonce="${escapeHtml(String(t.nonce))}"
+              data-gas="${escapeHtml(String(t.gas))}" data-fee-cap="${escapeHtml(String(t.fee_cap))}"
+              data-deadline="${escapeHtml(String(t.deadline))}" data-label="${escapeHtml(t.label)}">纳入跟踪</button>
+          </span>
         </div>`;
       });
     }
@@ -277,7 +285,12 @@ function renderResult(data) {
         <div class="head">
           <span><span class="label">${escapeHtml(t.label)}</span>
             · ${escapeHtml(t.sender)} · nonce ${escapeHtml(String(t.nonce))}</span>
-          <span class="muted" style="color:var(--faint)">截止 块 ${escapeHtml(String(t.deadline))}</span>
+          <span class="muted" style="color:var(--faint)">截止 块 ${escapeHtml(String(t.deadline))}
+            <button type="button" class="mini" data-act="track"
+              data-sender="${escapeHtml(t.sender)}" data-nonce="${escapeHtml(String(t.nonce))}"
+              data-gas="${escapeHtml(String(t.gas))}" data-fee-cap="${escapeHtml(String(t.fee_cap))}"
+              data-deadline="${escapeHtml(String(t.deadline))}" data-label="${escapeHtml(t.label)}">纳入跟踪</button>
+          </span>
         </div>
         <div class="why">${escapeHtml(t.reason)}</div>
       </div>`;
@@ -316,3 +329,233 @@ document.addEventListener("keydown", (e) => {
 
 // Start with an empty form; the operator can load a sample with one click.
 addRow();
+
+/* ==========================================================================
+ * 补发跟踪（tracker）：登记哈希/回执、开补发单、模拟广播
+ * ========================================================================== */
+
+const TX_TYPE_LABEL = { original: "原交易", replacement: "替代交易", reissue: "补发交易" };
+const ORDER_STATUS_LABEL = { pending: "待发", broadcast: "已广播", withdrawn: "已撤回" };
+const RECEIPT_LABEL = { success: "成功", failure: "失败" };
+
+function showTrackError(msg) {
+  el.trackingError.textContent = msg;
+  el.trackingError.hidden = false;
+}
+function clearTrackError() {
+  el.trackingError.hidden = true;
+  el.trackingError.textContent = "";
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({ error: "服务器返回了无法解析的响应" }));
+  if (!res.ok) throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+  return data;
+}
+
+async function refreshTracking() {
+  try {
+    const data = await api("/api/tracking");
+    renderTracking(data.payments || []);
+  } catch (err) {
+    showTrackError(`加载跟踪状态失败：${err.message}`);
+  }
+}
+
+function renderTracking(payments) {
+  el.trackingEmpty.hidden = payments.length > 0;
+  if (payments.length === 0) {
+    el.trackingBody.innerHTML = "";
+    return;
+  }
+  el.trackingBody.innerHTML = payments.map(renderPaymentCard).join("");
+}
+
+function renderPaymentCard(p) {
+  const risks = (p.duplicate_risks || [])
+    .map((r) => `<div class="risk-line">⚠ ${escapeHtml(r.message)}</div>`)
+    .join("");
+  const txRows = p.transactions
+    .map(
+      (t) => `<tr>
+        <td class="mono">${escapeHtml(t.tx_hash)}</td>
+        <td class="mono num">${escapeHtml(t.nonce)}</td>
+        <td>${escapeHtml(TX_TYPE_LABEL[t.tx_type] || t.tx_type)}</td>
+      </tr>`
+    )
+    .join("");
+  const rcptRows = p.receipts
+    .map(
+      (r) => `<tr>
+        <td class="mono num">${escapeHtml(r.nonce)}</td>
+        <td class="mono">${escapeHtml(r.tx_hash)}</td>
+        <td><span class="rcpt ${r.status}">${RECEIPT_LABEL[r.status] || r.status}</span></td>
+        <td><button type="button" class="mini danger" data-act="clear-receipt"
+          data-pid="${p.id}" data-nonce="${escapeHtml(r.nonce)}">清除回执</button></td>
+      </tr>`
+    )
+    .join("");
+  const orderRows = p.orders
+    .map(
+      (o) => `<tr>
+        <td class="mono num">#${o.id}</td>
+        <td class="mono num">${escapeHtml(o.nonce)}</td>
+        <td><span class="order ${o.status}">${ORDER_STATUS_LABEL[o.status] || o.status}</span></td>
+        <td class="mono">${o.tx_hash ? escapeHtml(o.tx_hash) : "—"}</td>
+        <td>${
+          o.status === "pending"
+            ? `<button type="button" class="mini" data-act="broadcast" data-oid="${o.id}">填哈希模拟广播</button>`
+            : o.withdraw_reason
+              ? `<span class="muted">${escapeHtml(o.withdraw_reason)}</span>`
+              : "—"
+        }</td>
+      </tr>`
+    )
+    .join("");
+
+  const eligibleHint = p.all_broadcast_failed
+    ? '<span class="badge ok">全部已广播 nonce 均失败：可开补发单</span>'
+    : p.broadcast_nonces.length === 0
+      ? '<span class="badge dim">尚无已广播 nonce</span>'
+      : '<span class="badge warn">存在未失败的已广播 nonce</span>';
+
+  return `<div class="track-card" data-pid="${p.id}">
+    <div class="track-head">
+      <div><b>${escapeHtml(p.label)}</b>
+        <span class="muted">· ${escapeHtml(p.sender)} · 原 nonce <span class="mono">${escapeHtml(p.nonce)}</span>
+        · Gas ${big(p.gas)} · cap ${big(p.fee_cap)} · 截止块 ${escapeHtml(String(p.deadline))}</span></div>
+      ${eligibleHint}
+    </div>
+    ${risks}
+    <div class="track-grid">
+      <div class="track-col">
+        <h4>交易哈希（已广播 nonce：${p.broadcast_nonces.map(escapeHtml).join(", ") || "无"}）</h4>
+        <table class="mini-table">
+          <thead><tr><th>哈希</th><th class="num">nonce</th><th>类型</th></tr></thead>
+          <tbody>${txRows || '<tr><td colspan="3" class="muted">尚未登记</td></tr>'}</tbody>
+        </table>
+        <div class="inline-form">
+          <input type="text" data-field="tx-hash" placeholder="交易哈希 0x…">
+          <input type="text" class="w80" data-field="tx-nonce" placeholder="nonce" value="${escapeHtml(p.nonce)}">
+          <select data-field="tx-type">
+            <option value="original">原交易</option>
+            <option value="replacement" selected>替代交易</option>
+          </select>
+          <button type="button" class="mini" data-act="register-tx" data-pid="${p.id}">登记哈希</button>
+        </div>
+      </div>
+      <div class="track-col">
+        <h4>链上回执（每 nonce 一条，可更正/清除）</h4>
+        <table class="mini-table">
+          <thead><tr><th class="num">nonce</th><th>回执哈希</th><th>状态</th><th></th></tr></thead>
+          <tbody>${rcptRows || '<tr><td colspan="4" class="muted">尚无回执</td></tr>'}</tbody>
+        </table>
+        <div class="inline-form">
+          <input type="text" data-field="rcpt-hash" placeholder="已登记的交易哈希">
+          <select data-field="rcpt-status">
+            <option value="success">成功</option>
+            <option value="failure" selected>失败</option>
+          </select>
+          <button type="button" class="mini" data-act="set-receipt" data-pid="${p.id}">登记/更正回执</button>
+        </div>
+      </div>
+    </div>
+    <div class="track-col">
+      <h4>补发单（同一付款同时仅一张待发单）</h4>
+      <table class="mini-table">
+        <thead><tr><th class="num">单号</th><th class="num">nonce</th><th>状态</th><th>广播哈希</th><th>操作</th></tr></thead>
+        <tbody>${orderRows || '<tr><td colspan="5" class="muted">尚无补发单</td></tr>'}</tbody>
+      </table>
+      <div class="inline-form">
+        <input type="text" class="w80" data-field="order-nonce" placeholder="新 nonce" value="${escapeHtml(p.suggested_fresh_nonce)}">
+        <button type="button" class="mini primary" data-act="open-order" data-pid="${p.id}"
+          ${p.has_pending_order ? "disabled" : ""}>开补发单</button>
+        <span class="muted small">只能使用未广播过的 nonce</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function cardInputs(pid, field) {
+  const card = el.trackingBody.querySelector(`.track-card[data-pid="${pid}"]`);
+  return card ? card.querySelector(`[data-field="${field}"]`) : null;
+}
+
+async function handleTrackAction(act, btn) {
+  clearTrackError();
+  try {
+    if (act === "track") {
+      await api("/api/tracking/payments", {
+        method: "POST",
+        body: JSON.stringify({
+          label: btn.dataset.label,
+          sender: btn.dataset.sender,
+          nonce: btn.dataset.nonce,
+          gas: btn.dataset.gas,
+          fee_cap: btn.dataset.feeCap,
+          deadline: Number(btn.dataset.deadline),
+        }),
+      });
+      el.footStatus.textContent = `已纳入跟踪：${btn.dataset.sender} nonce ${btn.dataset.nonce}`;
+    } else if (act === "register-tx") {
+      const pid = btn.dataset.pid;
+      await api(`/api/tracking/payments/${pid}/transactions`, {
+        method: "POST",
+        body: JSON.stringify({
+          tx_hash: cardInputs(pid, "tx-hash").value.trim(),
+          nonce: cardInputs(pid, "tx-nonce").value.trim(),
+          tx_type: cardInputs(pid, "tx-type").value,
+        }),
+      });
+    } else if (act === "set-receipt") {
+      const pid = btn.dataset.pid;
+      const data = await api(`/api/tracking/payments/${pid}/receipts`, {
+        method: "POST",
+        body: JSON.stringify({
+          tx_hash: cardInputs(pid, "rcpt-hash").value.trim(),
+          status: cardInputs(pid, "rcpt-status").value,
+        }),
+      });
+      if (data.withdrawn_order_ids && data.withdrawn_order_ids.length) {
+        showTrackError(`回执更正使条件不成立，待发单 #${data.withdrawn_order_ids.join(", #")} 已自动撤回。`);
+      }
+    } else if (act === "clear-receipt") {
+      const { pid, nonce } = btn.dataset;
+      const data = await api(`/api/tracking/payments/${pid}/receipts/${nonce}`, { method: "DELETE" });
+      if (data.withdrawn_order_ids && data.withdrawn_order_ids.length) {
+        showTrackError(`清除回执后条件不成立，待发单 #${data.withdrawn_order_ids.join(", #")} 已自动撤回。`);
+      }
+    } else if (act === "open-order") {
+      const pid = btn.dataset.pid;
+      await api(`/api/tracking/payments/${pid}/orders`, {
+        method: "POST",
+        body: JSON.stringify({ nonce: cardInputs(pid, "order-nonce").value.trim() }),
+      });
+    } else if (act === "broadcast") {
+      const oid = btn.dataset.oid;
+      const hash = window.prompt("填写补发交易哈希以模拟广播（广播前会按当前回执再核对）：", "0x");
+      if (hash === null) return;
+      await api(`/api/tracking/orders/${oid}/broadcast`, {
+        method: "POST",
+        body: JSON.stringify({ tx_hash: hash.trim() }),
+      });
+      el.footStatus.textContent = `补发单 #${oid} 已模拟广播`;
+    }
+    await refreshTracking();
+  } catch (err) {
+    showTrackError(err.message);
+  }
+}
+
+// 试排结果区与跟踪区的按钮统一用事件代理。
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-act]");
+  if (!btn) return;
+  handleTrackAction(btn.dataset.act, btn);
+});
+
+refreshTracking();

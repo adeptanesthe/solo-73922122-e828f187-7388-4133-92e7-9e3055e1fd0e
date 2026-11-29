@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Flask web front-end for the EIP-1559 payment scheduler.
+"""Flask web front-end for the EIP-1559 payment scheduler and re-issue tracker.
 
 Self-contained (no CDN, no external assets) so it can run on an offline host.
-All scheduling logic lives in planner.py; this module only validates HTTP input,
+Scheduling logic lives in planner.py; payment re-issue tracking (transaction
+hashes, one receipt per nonce, re-issue orders, simulated broadcast) lives in
+tracker.py with SQLite persistence.  This module only validates HTTP input,
 serialises results and serves the page.
 
 Wei amounts can exceed JavaScript's safe integer range, so the wire format sends
@@ -17,12 +19,28 @@ import os
 from flask import Flask, jsonify, render_template, request
 
 import planner
+import tracker
 
 app = Flask(__name__)
 app.json.ensure_ascii = False
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SAMPLE_DIR = os.path.join(BASE_DIR, "samples")
+# SQLite 位置可由环境变量覆盖；默认放在工作目录下的 data/ （compose 挂载卷）。
+TRACKING_DB = os.environ.get(
+    "TRACKING_DB", os.path.join(BASE_DIR, "data", "tracking.sqlite3")
+)
+
+_store: tracker.TrackingStore | None = None
+
+
+def get_store() -> tracker.TrackingStore:
+    """惰性单例：测试可通过 TRACKING_DB 环境变量指向临时库。"""
+    global _store
+    if _store is None:
+        _store = tracker.TrackingStore(TRACKING_DB)
+    return _store
+
 
 # Fields that must be passed to the browser as exact decimal strings are encoded
 # inside planner.result_to_dict; this module just serves the already-encoded dict.
@@ -84,6 +102,93 @@ def api_plan():
         out = planner.result_to_dict(result, payments, target_gas, wire=True)
         return jsonify(out)
     except planner.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+# --------------------------------------------------------------------------
+# 补发跟踪 API（tracker.py + SQLite）
+# --------------------------------------------------------------------------
+
+def _json_body() -> dict:
+    payload = request.get_json(silent=True)
+    if payload is None:
+        raise tracker.TrackError("请求体必须是 JSON")
+    if not isinstance(payload, dict):
+        raise tracker.TrackError("请求体必须是 JSON 对象")
+    return payload
+
+
+@app.get("/api/tracking")
+def tracking_snapshot():
+    return jsonify(get_store().snapshot())
+
+
+@app.post("/api/tracking/payments")
+def tracking_track():
+    try:
+        payment = get_store().track_payment(_json_body())
+        return jsonify({"payment": payment})
+    except tracker.TrackError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/tracking/payments/<int:payment_id>/transactions")
+def tracking_register_tx(payment_id: int):
+    try:
+        body = _json_body()
+        tx_hash = tracker.normalize_hash(body.get("tx_hash"))
+        nonce = tracker.parse_nonce(body.get("nonce"), "nonce")
+        tx_type = body.get("tx_type", tracker.TX_REPLACEMENT)
+        if tx_type not in tracker.TX_TYPES:
+            raise tracker.TrackError("tx_type 只能是 original / replacement / reissue")
+        tx = get_store().register_tx(payment_id, tx_hash, nonce, tx_type)
+        return jsonify({"transaction": tx, "snapshot": get_store().snapshot()})
+    except tracker.TrackError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/tracking/payments/<int:payment_id>/receipts")
+def tracking_set_receipt(payment_id: int):
+    try:
+        body = _json_body()
+        tx_hash = tracker.normalize_hash(body.get("tx_hash"))
+        status = body.get("status")
+        if status not in (tracker.RECEIPT_SUCCESS, tracker.RECEIPT_FAILURE):
+            raise tracker.TrackError("status 只能是 success 或 failure")
+        out = get_store().set_receipt(payment_id, tx_hash, status)
+        return jsonify({**out, "snapshot": get_store().snapshot()})
+    except tracker.TrackError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.delete("/api/tracking/payments/<int:payment_id>/receipts/<int:nonce>")
+def tracking_clear_receipt(payment_id: int, nonce: int):
+    try:
+        out = get_store().clear_receipt(payment_id, nonce)
+        return jsonify({**out, "snapshot": get_store().snapshot()})
+    except tracker.TrackError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/tracking/payments/<int:payment_id>/orders")
+def tracking_open_order(payment_id: int):
+    try:
+        body = _json_body()
+        nonce = tracker.parse_nonce(body.get("nonce"), "补发 nonce")
+        order = get_store().open_order(payment_id, nonce)
+        return jsonify({"order": order, "snapshot": get_store().snapshot()})
+    except tracker.TrackError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/tracking/orders/<int:order_id>/broadcast")
+def tracking_broadcast(order_id: int):
+    try:
+        body = _json_body()
+        tx_hash = tracker.normalize_hash(body.get("tx_hash"))
+        order = get_store().broadcast_order(order_id, tx_hash)
+        return jsonify({"order": order, "snapshot": get_store().snapshot()})
+    except tracker.TrackError as exc:
         return jsonify({"error": str(exc)}), 400
 
 

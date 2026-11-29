@@ -9,4 +9,10 @@ services:
       - "8000:8000"
     environment:
       PORT: "8000"
+      TRACKING_DB: "/data/tracking.sqlite3"
+    volumes:
+      - tracking-data:/data
     restart: unless-stopped
+
+volumes:
+  tracking-data:

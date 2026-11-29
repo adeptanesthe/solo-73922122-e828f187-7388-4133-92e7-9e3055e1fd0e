@@ -101,6 +101,20 @@
       </section>
     </main>
 
+    <section class="panel tracking-panel" id="tracking" aria-live="polite" aria-labelledby="tracking-title">
+      <div class="panel-head">
+        <h2 id="tracking-title"><span class="step">03</span> 补发跟踪 · 回执与补发单</h2>
+        <span class="hint">SQLite 持久化 · 重启续办</span>
+      </div>
+      <div id="tracking-error" class="error" role="alert" hidden></div>
+      <div class="empty-state" id="tracking-empty">
+        <div class="empty-mark">◇</div>
+        <p>从上方试排结果的交易行点「纳入跟踪」，或直接登记一笔付款。<br>
+        登记原交易/替代交易哈希与链上回执后，满足「全部已广播 nonce 均失败」即可用新 nonce 开补发单。</p>
+      </div>
+      <div id="tracking-body"></div>
+    </section>
+
     <footer class="foot">
       <span>EIP-1559 · 整数 wei 运算 · 服务端穷举求解</span>
       <span id="foot-status">离线页面，无外部资源</span>

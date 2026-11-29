@@ -11,13 +11,17 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py planner.py ./
+COPY app.py planner.py tracker.py ./
 COPY templates ./templates
 COPY static ./static
 COPY samples ./samples
 
-RUN useradd --create-home --uid 10001 appuser
+# SQLite 数据库目录：compose 在此挂载命名卷，重启后回执与补发单可续办。
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /data && chown appuser:appuser /data
 USER appuser
+
+ENV TRACKING_DB=/data/tracking.sqlite3
 
 EXPOSE 8000
 
